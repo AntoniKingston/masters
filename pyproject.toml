@@ -1,11 +1,9 @@
 [project]
-name = "project"
+name = "graph-structured-inverse-hessian-approximation-for-training-data-attribution-in-prototype-language-models"
 version = "0.1.0"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "datasets",
-    "diffusers",
     "ipykernel",
     "ipython",
     "ipywidgets",
@@ -13,16 +11,7 @@ dependencies = [
     "matplotlib",
     "numpy",
     "pandas",
-    "plotly",
-    "python-dotenv",
-    "ruff",
-    "scikit-image",
-    "scipy",
-    "torch",
-    "torchvision",
-    "tqdm",
-    "transformers",
-    "wandb",
+    "plotly"
 ]
 
 [build-system]
@@ -53,3 +42,8 @@ ignore = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+]

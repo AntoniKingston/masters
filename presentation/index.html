@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graph-Structured Inverse Hessian Approximation — thesis plan</title>
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="viewport">
+<div id="stage">
+
+<!-- ===================================================================== -->
+<!-- 0 · TITLE                                                              -->
+<!-- ===================================================================== -->
+<section class="slide title" id="s-title" data-section="title">
+  <div class="label">Master's thesis · Computer Science · Methods of Artificial Intelligence</div>
+  <h1>Graph-Structured Inverse Hessian Approximation for Training Data Attribution in Prototype Language Models</h1>
+  <div class="people">
+    <b>Antoni Kingston</b> — author<br>
+    <b>Maciej Świechowski, PhD</b> — supervisor
+  </div>
+  <div class="tiny" style="margin-top:46px">Initial presentation of the thesis plan</div>
+  <div class="title-art" id="title-art" style="width:520px;height:520px"></div>
+  <aside class="notes">
+    Introduce the topic: the thesis builds on PRISM (Prototype Language Models, Ley et al., 2026).
+    Plan of the talk: TDA → prototype models / PRISM → influence functions → PRISM's Hessian → experiments (theirs and mine) → rough plan.
+  </aside>
+</section>
+
+<section class="slide" id="s-toc" data-section="toc">
+  <div class="kicker">Contents</div>
+  <h2>Plan of the talk</h2>
+  <div class="toc">
+    <div class="toc-item" style="--accent:var(--c-tda)">
+      <div class="n">1</div>
+      <div><h3>Training Data Attribution</h3><p>what TDA is and what it is not</p></div>
+    </div>
+    <div class="toc-item" style="--accent:var(--c-proto)">
+      <div class="n">2</div>
+      <div><h3>Prototype models &amp; PRISM</h3><p>"this looks like that" and the PRISM architecture</p></div>
+    </div>
+    <div class="toc-item" style="--accent:var(--c-if)">
+      <div class="n">3</div>
+      <div><h3>Influence functions</h3><p>vs. leave-one-out &amp; group removal · the iHVP</p></div>
+    </div>
+    <div class="toc-item" style="--accent:var(--c-hess)">
+      <div class="n">4</div>
+      <div><h3>PRISM's Hessian</h3><p>Kronecker structure, conditioning, cached scoring</p></div>
+    </div>
+    <div class="toc-item" style="--accent:var(--c-exp)">
+      <div class="n">5</div>
+      <div><h3>Experiments</h3><p>what the authors measured · planned ideas A, B, C</p></div>
+    </div>
+    <div class="toc-item" style="--accent:var(--c-plan)">
+      <div class="n">6</div>
+      <div><h3>Plan</h3><p>rough roadmap of the thesis</p></div>
+    </div>
+  </div>
+  <aside class="notes">Quick overview: first the background (TDA, prototype models, influence functions), then the key result the thesis builds on (PRISM's Hessian), then the experiments: the paper's and mine, and finally the plan.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §1 · TDA                                                                -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-motivation" data-section="tda">
+  <div class="kicker section-tag"><span class="num">1</span> Training Data Attribution</div>
+  <h2>Which training examples made this output likely?</h2>
+  <div class="row" style="gap:70px">
+    <div class="col-2 stack">
+      <p>A language model produces a harmful response, reproduces copyrighted text or states a false fact.
+        The natural follow-up question is <b>where it came from</b>.</p>
+      <p class="frag"><b>Training Data Attribution (TDA)</b> is a family of techniques that characterise how individual
+        examples, groups of examples or whole training sources <em>influence</em> model predictions.</p>
+      <div class="callout frag">For LLMs this is hard: behaviours rarely come from one memorised span. Training effects
+        are <b>spread across billions of parameters</b> in a densely connected network.</div>
+    </div>
+    <div class="col stack">
+      <div class="card frag" data-step="3">
+        <h3>What it is used for</h3>
+        <ul>
+          <li>interpreting &amp; debugging behaviour</li>
+          <li>data valuation &amp; curation</li>
+          <li>finding dataset biases</li>
+          <li>provenance, licensing, copyright</li>
+          <li>a "science of generalisation"</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="cite">Koh &amp; Liang 2017 · Grosse et al. 2023 · Ley et al. 2026 (PRISM), §1</div>
+  <aside class="notes">Set up the motivating question. Emphasise the dense entanglement problem — it is the thing PRISM attacks architecturally.</aside>
+</section>
+
+<section class="slide" id="s-tda-is" data-section="tda">
+  <div class="kicker">Training Data Attribution</div>
+  <h2>What TDA <span class="acc">is</span>: a counterfactual about the training set</h2>
+  <div class="row">
+    <div class="col-2 stack">
+      <p>Train on $\mathcal D=\{z_1,\dots,z_n\}$: &nbsp;$\hat\theta(\mathcal D)=\arg\min_\theta \frac1n\sum_i L(z_i,\theta)$.</p>
+      <p class="frag">The attribution of training point $z_i$ to a test query $z_{\text{test}}$ asks:
+        <em>how would the test loss change if $z_i$ had not been there?</em></p>
+      <div class="eq frag">$$\tau(z_i \to z_{\text{test}}) \;=\; L\big(z_{\text{test}};\,\hat\theta(\mathcal D\setminus\{z_i\})\big) - L\big(z_{\text{test}};\,\hat\theta(\mathcal D)\big)$$</div>
+      <p class="frag">Positive score: $z_i$ was <b>helpful</b> (a proponent). Negative score: it was <b>harmful</b> (an opponent).</p>
+    </div>
+    <div class="col stack">
+      <div class="card frag" data-step="4">
+        <h3>Granularity</h3>
+        <p>single tokens · examples · groups · whole sources / documents</p>
+      </div>
+      <div class="card frag" data-step="5">
+        <h3>Families of methods</h3>
+        <ul>
+          <li><b>retraining-based</b> (LOO, group removal, datamodels)</li>
+          <li><b>gradient-based</b> (influence functions &amp; approximations, TracIn, TRAK)</li>
+          <li><b>by design</b> (interpretable architectures, e.g. PRISM)</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Define TDA formally through leave-one-out. Mention that the methods differ in how they approximate this counterfactual.</aside>
+</section>
+
+<section class="slide" id="s-tda-isnt" data-section="tda">
+  <div class="kicker">Training Data Attribution</div>
+  <h2>What TDA <span class="acc">is not</span></h2>
+  <div class="row" style="gap:50px">
+    <div class="col stack tight" style="flex:1.05">
+      <div class="card">
+        <h3>Not input / feature attribution</h3>
+        <p>Saliency asks which <em>prompt tokens</em> mattered. TDA asks which <em>training examples</em> mattered.</p>
+      </div>
+      <div class="card">
+        <h3>Not retrieval or similarity search</h3>
+        <p>Looking alike in an embedding space is not <em>causally shaping the parameters</em>. RAG supplies context; it explains nothing about the weights.</p>
+      </div>
+      <div class="card">
+        <h3>Not one unique ground truth</h3>
+        <p>Training is stochastic and non-convex: seed, data order and batch size change the answer.</p>
+      </div>
+    </div>
+    <div class="col" style="flex:1.2">
+      <div class="fig" style="padding:30px 34px; height:640px" id="fig-tda-toggle">
+        <div class="tiny" style="margin-bottom:8px">prompt → model continuation</div>
+        <div style="font-size:28px; line-height:1.7; margin-bottom:22px" id="tda-prompt"></div>
+        <div class="seg" style="margin-bottom:24px">
+          <button class="btn on" data-mode="input">input attribution</button>
+          <button class="btn" data-mode="data">data attribution</button>
+        </div>
+        <div id="tda-docs" class="stack" style="--accent: var(--c-tda)"></div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Toggle the demo: input attribution colours prompt tokens; data attribution ranks training documents. They answer different questions.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §2 · PROTOTYPE MODELS                                                  -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-protonet" data-section="proto">
+  <div class="kicker section-tag"><span class="num">2</span> Prototype models</div>
+  <h2>Case-based reasoning: "this looks like that"</h2>
+  <div class="row">
+    <div class="col stack">
+      <p class="small"><b>Case-based reasoning</b> solves new problems by recalling similar past cases, the way a lawyer cites precedent.</p>
+      <p class="frag small"><b>Prototype networks</b> (Li et al. 2018) put this inside a neural net. An encoder maps $x\mapsto z$, the net learns
+        prototypes $p_1..p_K$ and the prediction is a readout over similarities:</p>
+      <div class="eq frag" data-step="1" style="font-size:28px;margin:6px 0">$$\text{logit}_c=\sum_{i=1}^{K} M_{c,i}\,\operatorname{sim}(z,p_i)$$</div>
+      <p class="frag small"><b>ProtoPNet</b> (Chen et al. 2019) extends this to image parts and "projects" every prototype onto a real training patch.
+        The explanation <em>is</em> the computation: it is interpretable by design, not post hoc (Rudin 2019).</p>
+      <p class="frag small">Clustering losses keep prototypes <b>on the data manifold</b>: each prototype stays near some data ($R_1$), and each data point stays near some prototype ($R_2$).</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:600px" id="fig-protonet"></div>
+      <div class="controls"><button class="btn" id="protonet-play">move test point</button><span class="tiny">drag the test point, too</span></div>
+    </div>
+  </div>
+  <div class="cite">Aamodt &amp; Plaza 1994 · Li et al. 2018 · Chen et al. 2019 · Rudin 2019</div>
+  <aside class="notes">Explain the classical readout: scalar similarities → linear layer M (C×K). Drag the test point to show that the class score is a sum of prototype votes.</aside>
+</section>
+
+<section class="slide" id="s-prism-why" data-section="proto">
+  <div class="kicker">PRISM — Prototypes for Interpretable Sequence Modeling</div>
+  <h2>From a few classes to a 50k-token vocabulary</h2>
+  <div class="row">
+    <div class="col card">
+      <h3 style="color:var(--ink-3)">Naive ProtoPNet for next-token prediction</h3>
+      <p>Treat every position as a $V$-way classification with $M\in\mathbb R^{V\times K}$.</p>
+      <p>$V\approx 50{,}000$, $K=16{,}384$ gives about <b>820M extra parameters</b> and $O(KV)$ output cost per token.</p>
+      <p class="bad">Prohibitive.</p>
+    </div>
+    <div class="col card frag" style="border-color:var(--accent)">
+      <h3>PRISM: prototypes live in hidden space</h3>
+      <p>The active prototypes <b>reconstruct the hidden state</b>, and the existing LM head $W\in\mathbb R^{V\times d}$ maps it to logits.</p>
+      <p>Each prototype gets a fixed <b>token-logit signature</b> $Wp_i\in\mathbb R^V$ "for free", which plays the role of column $i$ of $M$.</p>
+      <p class="good">Same cost as a standard LM head.</p>
+    </div>
+  </div>
+  <div class="callout frag" style="margin-top:34px">The first LLM-scale prototype LM: 130M–1.6B parameters, up to 50B tokens, and within ≈2.5 pp of matched dense baselines on downstream tasks
+    (or better). The backbone stays a standard GPT decoder; only the <b>output pathway</b> changes.</div>
+  <div class="cite">Ley, Nguyen, Lakkaraju, Adebayo — <i>Prototype Language Models</i>, 2026, §2.1, §5</div>
+  <aside class="notes">The key move: put prototypes in d-dimensional hidden space and re-use W, so each prototype's vocabulary effect is Wp_i.</aside>
+</section>
+
+<section class="slide" id="s-prism-forward" data-section="proto">
+  <div class="kicker">PRISM — forward pass</div>
+  <h2>Sparse, non-negative prototype reconstruction</h2>
+  <div class="row">
+    <div class="col stack" style="flex:1.05">
+      <p class="small">Final hidden state $z_t\in\mathbb R^d$, prototype bank $P=[p_1..p_K]\in\mathbb R^{d\times K}$, LM head $W$.</p>
+      <div class="eq" style="font-size:30px">$$c_{t,i}=\frac{z_t^\top p_i}{\|z_t\|\,\|p_i\|},\quad a_{t,i}=\mathrm{ReLU}(c_{t,i})\,\mathbb 1[i\in\mathcal K_t]$$</div>
+      <p class="small frag">$\mathcal K_t=\text{top-}k$ prototypes with $k\ll K$ (e.g. 16 of 1024)</p>
+      <div class="eq frag" style="font-size:30px">$$\hat z_t=\sum_{i\in\mathcal K_t}a_{t,i}\,p_i,\qquad r_t=z_t-\hat z_t$$</div>
+      <div class="eq frag" style="font-size:30px">$$\ell_t = W r_t + \sum_{i\in\mathcal K_t} a_{t,i}\,(W p_i)$$</div>
+      <p class="small frag">The logits are an explicit non-negative mixture of at most $k$ prototype signatures plus a <b>residual</b> that keeps the LM's capacity.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:620px" id="fig-routing"></div>
+      <div class="controls">
+        <label>top-$k$ <input type="range" id="routing-k" min="1" max="4" step="1" value="2"><span class="val" id="routing-k-val">2</span></label>
+        <button class="btn" id="routing-play">rotate $z_t$</button>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">In 2D cosine similarity is just the angle. Rotate z_t and watch the active set change; the grey arrow is the reconstruction, the dashed one the residual.</aside>
+</section>
+
+<section class="slide" id="s-logits" data-section="proto">
+  <div class="kicker">PRISM — anatomy of a prediction</div>
+  <h2>Every logit decomposes into prototype contributions</h2>
+  <p>“Timmy learned that even if something breaks, it can be fixed with a little <b>____</b>”</p>
+  <div class="row" style="gap:50px">
+    <div class="col-2">
+      <div class="fig" style="height:520px" id="fig-logits"></div>
+    </div>
+    <div class="col stack">
+      <div class="card" id="logits-card">
+        <h3>Click a prototype</h3>
+        <p class="small">Hover or click the legend to see a single prototype's contribution $a_{t,i}(Wp_i)_y$ to each candidate token.</p>
+      </div>
+      <p class="small frag">Each prototype also comes with its <b>training neighbourhood</b>: the contexts where it activates (“with a little bit of effort…”, “needs some love and care…”).</p>
+      <p class="small frag">Down-weighting a prototype ($\alpha<0$ on $a_{t,p}Wp$) suppresses a behaviour <b>without finetuning</b>.</p>
+    </div>
+  </div>
+  <div class="cite">Values illustrative, after Ley et al. 2026, Fig. 4 (TinyStories) and §6.3</div>
+  <aside class="notes">P605 idiom ("a little bit"), P76 practical help, P884 virtue/love, P497 social support. "Other" is the residual plus the remaining active prototypes.</aside>
+</section>
+
+<section class="slide" id="s-losses" data-section="proto">
+  <div class="kicker">PRISM — training objective</div>
+  <h2>Clustering turns a sparse dictionary into prototypes</h2>
+  <div class="eq">$$\mathcal L=\underbrace{\mathcal L_{\text{CE}}+\lambda_{\text{REC}}\mathcal L_{\text{REC}}}_{\text{LM fidelity}}+\underbrace{\lambda_{R_1}\mathcal L_{R_1}+\lambda_{R_2}\mathcal L_{R_2}}_{\text{prototype clustering}}$$</div>
+  <div class="row">
+    <div class="col stack">
+      <p class="small">$\mathcal L_{\text{REC}}=\frac{1}{|\mathcal T|d}\sum_t\big\|z_t-\sum_i a_{t,i}p_i\big\|^2$. Without forcing residuals to be small prototypes could be <b>anything</b>.</p>
+      <div class="eq frag" style="font-size:28px">$$\mathcal L_{R_1}=\frac1K\sum_{i}\min_{t}\,(-a_{t,i}),\qquad \mathcal L_{R_2}=\frac1{|\mathcal T|}\sum_t \min_i\,(-a_{t,i})$$</div>
+      <p class="small frag">$R_1$ pulls each <b>prototype to its nearest token</b>. $R_2$ pulls each <b>token to its nearest prototype</b>.</p>
+      <div class="callout frag small" style="font-size:24px">TinyStories ablation: turning clustering on changes CE only <b>1.2435 → 1.2513</b>, while prototype coverage $\bar R_1$ goes <b>0.179 → 0.987</b>.</div>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:520px" id="fig-cluster"></div>
+      <div class="controls">
+        <div class="seg">
+          <button class="btn on" data-clust="off">no clustering</button>
+          <button class="btn" data-clust="on">with $R_1/R_2$</button>
+        </div>
+        <button class="btn" id="cluster-reset">reset</button>
+      </div>
+    </div>
+  </div>
+  <div class="cite">Ley et al. 2026, Eq. 4–6, Table 1</div>
+  <aside class="notes">Toggle between the two regimes. Without clustering, prototypes end up as useful but arbitrary directions; with clustering they become centroids of real token neighbourhoods. As we will see, this also shapes the Hessian.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §3 · INFLUENCE FUNCTIONS                                               -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-groundtruth" data-section="if">
+  <div class="kicker section-tag"><span class="num">3</span> Measuring influence</div>
+  <h2>The "honest" way: retrain without the data</h2>
+  <div class="row" style="gap:40px">
+    <div class="col card">
+      <h3>Leave-one-out (LOO)</h3>
+      <p>Retrain without $z_i$ and measure $\Delta L(z_{\text{test}})$.</p>
+      <p><span class="pill">cost: n retrainings</span></p>
+      <p class="small">The single-point effect is often <b>smaller than seed noise</b>.</p>
+    </div>
+    <div class="col card frag">
+      <h3>Group removal</h3>
+      <p>Remove a whole subset (a source, a cluster or a domain) and retrain.</p>
+      <p><span class="pill">cost: one retrain per group</span></p>
+      <p class="small">Larger, more measurable effects; group influence is <b>not additive</b>.</p>
+    </div>
+    <div class="col card frag">
+      <h3>Datamodels / LDS</h3>
+      <p>Train on many random subsets, then fit a (linear) model from "which examples were in" to the test output.</p>
+      <p><span class="pill">cost: 100s–1000s of runs</span></p>
+      <p class="small">Linear Datamodeling Score is the standard benchmark for TDA methods.</p>
+    </div>
+  </div>
+  <div class="callout frag" style="margin-top:36px">These are the reference quantities, but at LLM scale they are <b>infeasible</b>. What we want is a cheap estimate from the trained model alone, and that is where gradients and the Hessian come in.</div>
+  <div class="cite">Koh &amp; Liang 2017 · Ilyas et al. 2022 · Park et al. 2023 · Bae et al. 2022</div>
+  <aside class="notes">Retraining-based methods define what we would like to know, but are far too expensive. They remain useful as evaluation ground truths on small models.</aside>
+</section>
+
+<section class="slide" id="s-if" data-section="if">
+  <div class="kicker">Influence functions</div>
+  <h2>Upweight a point by ε, then linearise</h2>
+  <div class="row">
+    <div class="col stack" style="flex:1.05">
+      <div class="eq" style="font-size:28px">$$\hat\theta_\epsilon=\arg\min_\theta\;\frac1n\sum_{j}L(z_j,\theta)+\epsilon\,L(z,\theta)$$</div>
+      <p class="small">$\epsilon=-\tfrac1n$ is the same as deleting $z$. A small $\epsilon$ makes the problem differentiable.</p>
+      <p class="small frag">Optimality, $\nabla R(\hat\theta_\epsilon)+\epsilon\nabla L(z,\hat\theta_\epsilon)=0$, differentiated at $\epsilon=0$ (implicit function theorem):</p>
+      <div class="eq frag" data-step="1" style="font-size:30px">$$\left.\frac{d\hat\theta_\epsilon}{d\epsilon}\right|_{0}=-H^{-1}\nabla_\theta L(z,\hat\theta)$$</div>
+      <div class="eq frag" style="font-size:30px">$$\mathcal I(z\to z_{\text{test}})=-\nabla_\theta L(z_{\text{test}})^\top H^{-1}\,\nabla_\theta L(z)$$</div>
+      <p class="small frag">This is a gradient dot product <b>warped by curvature</b>. In practice we compute one <b>iHVP</b> per query, $s_{\text{test}}=H^{-1}g_{\text{test}}$, and then take a dot product with every training gradient.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:520px" id="fig-bowl"></div>
+      <div class="controls">
+        <label>$\epsilon$ <input type="range" id="bowl-eps" min="0" max="100" value="35"><span class="val" id="bowl-eps-val"></span></label>
+        <label>curvature $h$ <input type="range" id="bowl-h" min="0" max="100" value="40"><span class="val" id="bowl-h-val"></span></label>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Tug of war: upweighting z pulls the minimum toward what z wants; a steep bowl (large H) resists, a flat one gives way. Dashed marker = influence-function (linear) prediction, solid = true new minimum; they diverge for large ε.</aside>
+</section>
+
+<section class="slide" id="s-ihvp" data-section="if">
+  <div class="kicker">Influence functions at scale</div>
+  <h2>$H$ is $p\times p$: a succession of approximations</h2>
+  <table class="cmp">
+    <tr><th>Method</th><th>Idea</th><th>Cost</th><th>Weak spot</th></tr>
+    <tr><td>LOO / group retraining</td><td>Retrain (many seeds)</td><td class="bad">n × training</td><td>Infeasible for LLMs; noisy</td></tr>
+    <tr class="frag"><td>IF + LiSSA / CG</td><td>Neumann series or CG with Pearlmutter HVPs</td><td class="meh">many HVPs per query</td><td>Slow per query; diverges on non-PD $H$ (needs damping)</td></tr>
+    <tr class="frag"><td>Arnoldi</td><td>Top-$m$ eigenpairs of $H$ in a Krylov subspace, computed once</td><td class="meh">offline $m$ HVPs</td><td>Only the dominant spectrum</td></tr>
+    <tr class="frag"><td>K-FAC / EK-FAC</td><td>Layer-block-diagonal $H$, Kronecker factors $A\otimes S$</td><td class="good">small inverses</td><td>Independence assumptions; still needs train gradients</td></tr>
+    <tr class="frag"><td>TRAK / sketching</td><td>Random projections of gradients</td><td class="good">small fingerprints</td><td>Random compression loses signal</td></tr>
+    <tr class="frag hl"><td>PRISM prototype IF</td><td>Attribution in the $Kd$-dim. prototype subspace</td><td class="good">$O(Nk)$ cached scoring</td><td>Only the output interface; $H\approx D$ drops coupling</td></tr>
+  </table>
+  <div class="row center frag" style="margin-top:30px; gap:40px">
+    <div class="eq" style="margin:0; flex:none">$$\frac{\|H^{-1}g-\tilde H^{-1}g\|}{\|H^{-1}g\|}\;\lesssim\;\kappa(H)\,\frac{\|\tilde H-H\|}{\|H\|}$$</div>
+    <div class="callout" style="flex:1">The error of <em>any</em> approximation is amplified by the <b>condition number</b> $\kappa(H)=\lambda_{\max}/\lambda_{\min}$. The root cause is the model's geometry, not the solver.</div>
+  </div>
+  <div class="cite">Koh &amp; Liang 2017 · Schioppa et al. 2022 · Martens &amp; Grosse 2015 · Grosse et al. 2023 · Park et al. 2023 · Wang et al. 2026</div>
+  <aside class="notes">Walk the ladder: each method trades fidelity for scalability, and all operate post hoc on dense parameters. The bound motivates making H well-conditioned by design — PRISM's angle.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §4 · PRISM HESSIAN                                                     -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-hess41" data-section="hess">
+  <div class="kicker section-tag"><span class="num">4</span> PRISM's Hessian</div>
+  <h2>Curvature in prototype space has structure</h2>
+  <div class="row">
+    <div class="col stack">
+      <p class="small">Differentiate only w.r.t. the prototype bank $P$, with the backbone and $W$ frozen. Under <b>fixed support</b>, the top-$k$ sets and $R_1/R_2$ winners do not change under infinitesimal perturbations.</p>
+      <div class="callout" style="font-size:26px"><b>Theorem 4.1</b>
+        $$H_{\text{REC+CLST}}=\eta\,G_A\otimes I_d\;+\;\operatorname{diag}(B_1,\dots,B_K)$$
+        $$G_A=\textstyle\sum_t a_ta_t^\top\;\in\mathbb R^{K\times K}$$</div>
+      <p class="small frag"><b>$\eta G_A\otimes I_d$</b> comes from reconstruction. It couples prototypes that are <b>used together</b>, and it is the <em>only</em> cross-prototype term.</p>
+      <p class="small frag"><b>$B_k$</b> comes from clustering. It is purely local ($d\times d$):
+        $B_k=\frac{1}{\|p_k\|^2}\big[A_k(I-q_kq_k^\top)+q_kt_k^\top+t_kq_k^\top\big]$, a tangent-space stiffness plus a rank-2 "off-centre" defect.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:560px" id="fig-blocks"></div>
+      <div class="controls">
+        <div class="seg">
+          <button class="btn" data-term="g">$\eta G_A\otimes I_d$</button>
+          <button class="btn" data-term="b">$\operatorname{diag}(B_k)$</button>
+          <button class="btn on" data-term="both">sum</button>
+        </div>
+        <span class="tiny">hover a block</span>
+      </div>
+    </div>
+  </div>
+  <div class="cite">Ley et al. 2026, §4.1, Thm. 4.1, App. A.1</div>
+  <aside class="notes">G_A ⊗ I_d is a K×K grid of scaled d×d identities; the clustering term only fills diagonal blocks. A monolithic dense Hessian becomes a structured object: a graph plus local blocks.</aside>
+</section>
+
+<section class="slide" id="s-cousage" data-section="hess">
+  <div class="kicker">PRISM's Hessian</div>
+  <h2>$G_A$ is a co-usage graph of prototypes</h2>
+  <div class="row">
+    <div class="col stack" style="flex:.9">
+      <p class="small">Each token activates $k$ prototypes and adds a small clique $a_ta_t^\top$ to $G_A$. Summed over the corpus, $G_A$ records <b>which prototypes fire together</b>.</p>
+      <p class="small frag">Without clustering, a few <b>hub</b> prototypes co-occur with everything and the coupling is diffuse.</p>
+      <p class="small frag">With clustering, co-usage is organised into <b>communities</b> (diagonal blocks). Some hub "stripes" remain (syntax, boilerplate).</p>
+      <p class="small frag">A training point mainly affects a test prediction by moving the <b>few prototypes both points use</b>, and indirectly along edges of $G_A$.</p>
+    </div>
+    <div class="col" style="flex:1.1">
+      <div class="fig" style="height:600px" id="fig-cousage"></div>
+      <div class="controls">
+        <div class="seg">
+          <button class="btn on" data-cu="weak">no clustering</button>
+          <button class="btn" data-cu="strong">strong clustering</button>
+        </div>
+        <button class="btn" id="cu-perm">community order</button>
+        <button class="btn" id="cu-replay">replay</button>
+      </div>
+    </div>
+  </div>
+  <div class="cite">Synthetic illustration in the spirit of Ley et al. 2026, Fig. 6 (left)</div>
+  <aside class="notes">Replay the accumulation: tokens arrive and paint cliques. Switch to strong clustering and community ordering to see blocks appear — the structure the thesis wants to exploit.</aside>
+</section>
+
+<section class="slide" id="s-hess42" data-section="hess">
+  <div class="kicker">PRISM's Hessian</div>
+  <h2>Clustering improves conditioning</h2>
+  <div class="row">
+    <div class="col stack">
+      <p class="small">Keep the isotropic part of each block, with local stiffness $D_k=A_k/\|p_k\|^2$, and define the <b>normalised residual coupling</b>:</p>
+      <div class="eq" style="font-size:30px">$$M=\eta\,D^{-1/2}G_AD^{-1/2}$$</div>
+      <div class="callout" style="font-size:26px"><b>Theorem 4.2</b>
+        $$H_{\tan}=D+\eta G_A=D^{1/2}(I+M)D^{1/2}$$
+        $$\kappa\big(D^{-1/2}H_{\tan}D^{-1/2}\big)\le 1+\lambda_{\max}(M)$$</div>
+      <p class="small frag">Stronger clustering means larger $D_k$, which shrinks $\lambda_{\max}(M)$ and so shrinks $\kappa$. It acts like a ridge term, except <b>adaptive per prototype</b>.</p>
+    </div>
+    <div class="col stack">
+      <div class="card frag" data-step="1">
+        <h3>Measured on TinyStories (4096 prototypes)</h3>
+        <div class="row" style="gap:30px; margin-top:16px">
+          <div class="col">
+            <div class="tiny">condition number of $M$</div>
+            <div style="font-size:44px; font-weight:700; color:var(--ink)">6.18·10<sup>7</sup></div>
+            <div class="tiny">no clustering</div>
+          </div>
+          <div style="font-size:46px; color:var(--accent); align-self:center">→</div>
+          <div class="col">
+            <div class="tiny">&nbsp;</div>
+            <div style="font-size:44px; font-weight:700; color:var(--accent)">4.56·10<sup>2</sup></div>
+            <div class="tiny">strong clustering</div>
+          </div>
+        </div>
+        <div class="row" style="gap:30px; margin-top:26px">
+          <div class="col">
+            <div class="tiny">top-5% degree mass of $G_A$</div>
+            <div style="font-size:40px; font-weight:700; color:var(--ink)">0.946</div>
+          </div>
+          <div style="font-size:46px; color:var(--accent); align-self:center">→</div>
+          <div class="col">
+            <div class="tiny">&nbsp;</div>
+            <div style="font-size:40px; font-weight:700; color:var(--accent)">0.651</div>
+          </div>
+        </div>
+      </div>
+      <p class="small frag">The local defect $\rho_k=\|t_k\|/A_k$ is small, so prototypes sit near the centres of their clusters and $B_k\approx D_k(I-q_kq_k^\top)$.</p>
+    </div>
+  </div>
+  <div class="cite">Ley et al. 2026, §4.1, Thm. 4.2, Fig. 6</div>
+  <aside class="notes">Interpretability objective → better Hessian. Five orders of magnitude in conditioning of the coupling operator.</aside>
+</section>
+
+<section class="slide" id="s-cache" data-section="hess">
+  <div class="kicker">PRISM's Hessian</div>
+  <h2>Cacheable prototype-space influence</h2>
+  <div class="row">
+    <div class="col stack">
+      <div class="eq" style="font-size:30px">$$S_H(s\to q)=\big\langle\nabla_PL_q(P),\;H^{-1}\nabla_PL_s(P)\big\rangle$$</div>
+      <p class="small frag">For a query, compute <b>once</b>: $u_q=H^{-1}\nabla_PL_q\in\mathbb R^{d\times K}$.</p>
+      <p class="small frag">A training position $s$ has a non-zero gradient only on its $k$ active prototypes:</p>
+      <div class="eq frag" data-step="2" style="font-size:28px">$$S_H(s\to q)=\sum_{i\in\mathcal K_s}a_{s,i}\Big[\mathbb E_{y\sim\pi^{\text{proto}}_s}W_y^\top[u_q]_i-W_{y_s}^\top[u_q]_i\Big]$$</div>
+      <p class="small frag">So the corpus is stored as <b>sparse prototype records</b> (active IDs, activations, target, a compact summary of $\pi^{\text{proto}}$). Scoring is $O(Nk)$ and needs <b>no backward passes</b> at query time.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:560px" id="fig-cache"></div>
+    </div>
+  </div>
+  <div class="callout frag" style="margin-top:24px; font-size:26px">This holds with the diagonal surrogate $H=D\otimes I_d$, which leaves <b>$G_A$ out</b>. The result is ≈<b>470×</b> faster than EK-FAC under the same 20 GB GPU budget.</div>
+  <div class="cite">Ley et al. 2026, §4.2–4.3</div>
+  <aside class="notes">Two savings: (1) restrict to prototype space rather than full parameters; (2) cache sparse train-side statistics, replacing forward/backward passes by sparse contractions. Note that the cached variant uses H = D — the coupling G_A is dropped.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §5 · EXPERIMENTS                                                       -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-their-exp" data-section="exp">
+  <div class="kicker section-tag"><span class="num">5</span> Experiments</div>
+  <h2>What the authors measured</h2>
+  <div class="row" style="gap:36px">
+    <div class="col">
+      <div class="fig" style="height:430px" id="fig-ladder"></div>
+      <p class="fig-cap"><b>A. Approximation ladder.</b> Recall of the Full-$H$ top set for $H=I$, $H=D$ (cache) and Full $H$. The cached diagonal keeps ≈80% of the top-5% sequences.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:430px" id="fig-runtime"></div>
+      <p class="fig-cap"><b>C. Runtime per query.</b> Full prototype gradients are only ~2× faster than EK-FAC. Sparse caching gives ~470×.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:430px" id="fig-randproj"></div>
+      <p class="fig-cap"><b>D. Storage control.</b> Random-projected EK-FAC fingerprints vs the 82-byte PRISM record: learned sparse coordinates beat random compression.</p>
+    </div>
+  </div>
+  <p class="small" style="margin-top:20px">Also: <b>B</b>, PRISM rankings overlap substantially with EK-FAC. <b>Fig. 6</b>, co-usage localisation, $\rho_k$ distribution and leading eigenvalues of $M$ under weak and strong clustering. Everything uses a 124M PRISM on TinyStories.</p>
+  <div class="cite">Redrawn schematically (approximate values) from Ley et al. 2026, Fig. 7 and §4.3</div>
+  <aside class="notes">Stress that panel A compares only three curvature choices: no curvature, diagonal (cached), full (uncached CG). Nothing in between.</aside>
+</section>
+
+<section class="slide" id="s-gap" data-section="exp">
+  <div class="kicker">The gap</div>
+  <h2>Only the two extremes were tested</h2>
+  <div class="row">
+    <div class="col">
+      <div class="fig" style="height:420px" id="fig-gap"></div>
+    </div>
+    <div class="col stack">
+      <p class="small frag"><b>$H=D$ (cache):</b> fast, but throws away the whole co-usage coupling $\eta G_A$, losing ≈20% of the top set.</p>
+      <p class="small frag"><b>Full $H$:</b> conjugate gradients in $Kd$ dimensions with uncached, full $K\times d$ gradients. Accurate, but slow.</p>
+      <div class="callout frag" style="font-size:25px">Authors, §7.2: <em>“Future methods should exploit the community structure of prototype co-usage: (adaptive) block preconditioners and graph approximations to $G_A$ … Such methods would make precise when overlap between test and training prototypes is <b>direct, indirect, or spurious</b>.”</em></div>
+    </div>
+  </div>
+  <p class="frag" style="margin-top:26px"><b>Thesis question:</b> can we bring back the graph-structured curvature $G_A$ <b>without losing the sparse cache</b>, and does that make attribution more faithful and more interpretable?</p>
+  <aside class="notes">This is the opening for the thesis: everything between H = D and Full H is unexplored, and the authors explicitly ask for it.</aside>
+</section>
+
+<section class="slide" id="s-idea-a" data-section="exp">
+  <div class="kicker">Planned work · idea A</div>
+  <h2>Kronecker tangent solver with the sparse cache</h2>
+  <div class="row">
+    <div class="col stack">
+      <p class="small">Use Theorem 4.2's surrogate as an actual solver, not just as a bound:</p>
+      <div class="eq" style="font-size:30px">$$H_{\tan}\otimes I_d=(D+\eta G_A)\otimes I_d\;\Rightarrow\;H_{\tan}^{-1}=(D+\eta G_A)^{-1}\otimes I_d$$</div>
+      <p class="small frag">So the query direction is a single <b>$K\times K$</b> solve applied on the right:</p>
+      <div class="eq frag" data-step="1" style="font-size:30px">$$u_q=\nabla_PL_q(P)\,(D+\eta G_A)^{-1}$$</div>
+      <p class="small frag">$u_q$ may become dense over prototypes, but the training side still only reads the $k$ coordinates it activated. <b>The cache stays unchanged.</b></p>
+      <p class="small frag">Open questions: does $G_A$ recover the missing recall? How do damping and $\eta$ matter? How close is $H_{\tan}$ to Full $H$ (the role of the $B_k$ defects)?</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:560px" id="fig-ideaA"></div>
+    </div>
+  </div>
+  <aside class="notes">Idea A is the base: curvature in K×K instead of Kd×Kd, computed once per model (or factorised), applied once per query, and compatible with the existing O(Nk) scoring.</aside>
+</section>
+
+<section class="slide" id="s-idea-b" data-section="exp">
+  <div class="kicker">Planned work · idea B</div>
+  <h2>$m$-hop Neumann series: curvature as concept diffusion</h2>
+  <div class="row">
+    <div class="col stack" style="flex:.85">
+      <div class="eq" style="font-size:28px">$$H_{\tan}^{-1}=D^{-1/2}(I+M)^{-1}D^{-1/2}\approx D^{-1/2}\Big(\sum_{s=0}^{m}(-M)^s\Big)D^{-1/2}$$</div>
+      <p class="small frag">$m=0$ is exactly the paper's cached $H=D$. Each extra power of $M$ spreads the query <b>one hop</b> further along the co-usage graph.</p>
+      <p class="small frag">This gives a graph reading of the iHVP: 0-hop is <b>direct</b> overlap, 1-hop and 2-hop are <b>indirect</b>.</p>
+      <p class="small frag"><b>Problem:</b> hubs make the 2-hop neighbourhood almost the whole graph. Hence sparsification (fails in this case) and hub handling, which leads to idea C.</p>
+    </div>
+    <div class="col">
+      <div class="fig" style="height:580px" id="fig-neumann"></div>
+      <div class="controls">
+        <label>hops $m$ <input type="range" id="nm-m" min="0" max="3" step="1" value="0"><span class="val" id="nm-m-val">0</span></label>
+        <button class="btn" id="nm-hubs">hide hubs</button>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Increase m: the query mass (node size) spreads. With hubs present, by m=2 nearly every node lights up — spurious "comma connects medicine to finance" attribution. Hide hubs: spread stays inside the community.</aside>
+</section>
+
+<section class="slide" id="s-idea-c" data-section="exp">
+  <div class="kicker">Planned work · idea C</div>
+  <h2>Community blocks + low-rank hubs</h2>
+  <div class="row">
+    <div class="col" style="flex:1.25">
+      <div class="fig" style="height:400px" id="fig-ideaC"></div>
+    </div>
+    <div class="col stack">
+      <div class="eq" style="font-size:30px">$$M\;\approx\;M_{\text{block}}+U_r\Sigma_rU_r^\top$$</div>
+      <p class="small frag">Find <b>communities</b> in $G_A$ (spectral clustering, Louvain), so that $(I+M_{\text{block}})^{-1}$ is a set of small exact inverses.</p>
+      <p class="small frag">Model <b>hubs</b> as a rank-$r$ term and invert via <b>Woodbury</b>, or project it out as boilerplate.</p>
+    </div>
+  </div>
+  <div class="row frag" style="margin-top:28px; gap:24px">
+    <div class="col card"><h3>direct</h3><p class="small">shared prototypes, $D^{-1}$</p></div>
+    <div class="col card"><h3>indirect</h3><p class="small">same community, $M_{\text{block}}$</p></div>
+    <div class="col card"><h3>spurious?</h3><p class="small">through hubs, $U_r\Sigma_rU_r^\top$</p></div>
+  </div>
+  <p class="small frag" style="margin-top:22px"><b>Evaluation (in general terms):</b> agreement with Full $H$ and dense baselines (e.g. EK-FAC) · counterfactual checks against retraining · runtime and storage · qualitative inspection of the attributed neighbourhoods.</p>
+  <aside class="notes">Idea C both conditions the solve and decomposes the attribution into interpretable channels — answering the §7.2 direct/indirect/spurious question. Evaluation details (data, models, protocols) are not fixed yet.</aside>
+</section>
+
+<!-- ===================================================================== -->
+<!-- §6 · PLAN                                                              -->
+<!-- ===================================================================== -->
+<section class="slide" id="s-plan" data-section="plan">
+  <div class="kicker section-tag"><span class="num">6</span> Plan</div>
+  <h2>Rough plan</h2>
+  <div class="roadmap">
+    <div class="phase frag" data-step="1">
+      <div class="n">PHASE 1</div><h4>Foundations</h4>
+      <ul><li>literature: TDA, iHVP solvers, prototype models</li><li>work through PRISM's theory</li></ul>
+    </div>
+    <div class="phase frag" data-step="2">
+      <div class="n">PHASE 2</div><h4>Reproduction</h4>
+      <ul><li>a PRISM model to work with</li><li>prototype-space attribution: $H=I$, $H=D$, Full $H$</li></ul>
+    </div>
+    <div class="phase frag" data-step="3">
+      <div class="n">PHASE 3</div><h4>Methods</h4>
+      <ul><li><b>A</b> tangent solver + cache</li><li><b>B</b> $m$-hop Neumann</li><li><b>C</b> blocks + low-rank hubs</li></ul>
+    </div>
+    <div class="phase frag" data-step="4">
+      <div class="n">PHASE 4</div><h4>Evaluation</h4>
+      <ul><li>fidelity vs. reference attributions</li><li>cost / storage</li><li>direct · indirect · spurious analysis</li></ul>
+    </div>
+    <div class="phase frag" data-step="5">
+      <div class="n">PHASE 5</div><h4>Writing</h4>
+      <ul><li>thesis text, written continuously</li><li>possibly a workshop paper</li></ul>
+    </div>
+  </div>
+  <p class="small frag" data-step="6" style="margin-top:36px">The scope will be kept flexible: dataset, model size and evaluation protocol will be fixed after the reproduction phase.</p>
+  <aside class="notes">No dates yet; phases overlap in practice. Writing runs alongside.</aside>
+</section>
+
+<section class="slide" id="s-end" data-section="plan">
+  <div class="kicker">Summary</div>
+  <h2>In one slide</h2>
+  <div class="row">
+    <div class="col stack">
+      <p><b>TDA</b> asks how training data shape predictions. Influence functions answer it through $H^{-1}$, which is expensive and ill-conditioned for dense LLMs.</p>
+      <p class="frag"><b>PRISM</b> routes every prediction through a few grounded prototypes. Its Hessian splits into a <b>co-usage graph</b> $G_A$ and local blocks, and clustering keeps it well-conditioned.</p>
+      <p class="frag">Their fast attribution keeps only the diagonal. <b>This thesis</b> will aim at bringing back the graph through a $K\times K$ tangent solver, $m$-hop Neumann diffusion and community blocks with low-rank hubs, while keeping the sparse cache.</p>
+    </div>
+    <div class="col" style="display:flex; align-items:center; justify-content:center">
+      <div style="font-size:84px; font-weight:700; color:var(--accent)">Feel free to ask questions!</div>
+    </div>
+  </div>
+  <div class="cite">Main reference: D. Ley, G. Nguyen, H. Lakkaraju, J. Adebayo. <i>Prototype Language Models</i>. arXiv:2607.00510, 2026.</div>
+</section>
+
+<!-- chrome -->
+<div id="progress"></div>
+<div id="footer"><span class="sec"></span><span class="num"></span></div>
+</div>
+</div>
+<div id="notes"></div>
+
+<script src="vendor/katex/katex.min.js"></script>
+<script src="vendor/katex/contrib/auto-render.min.js"></script>
+<script>
+  renderMathInElement(document.getElementById("stage"), {
+    delimiters: [
+      { left: "$$", right: "$$", display: true },
+      { left: "$", right: "$", display: false },
+    ],
+    throwOnError: false,
+  });
+</script>
+<script src="js/deck.js"></script>
+<script src="js/anim/util.js"></script>
+<script src="js/anim/figures-intro.js"></script>
+<script src="js/anim/figures-prism.js"></script>
+<script src="js/anim/figures-if.js"></script>
+<script src="js/anim/figures-hessian.js"></script>
+<script src="js/anim/figures-exp.js"></script>
+</body>
+</html>
